@@ -7,6 +7,7 @@
   python scripts/catalog_backup.py list
 Restore first saves the current catalog as backups/pre-restore-*.json, so a restore can itself be undone.
 """
+import os
 import json, shutil, sys, time
 from pathlib import Path
 
@@ -42,6 +43,19 @@ def verify(path: Path) -> list[str]:
 def backups() -> list[Path]:
     return sorted(BACKUPS.glob("products-*.json"))
 
+def upload_to_s3(files: list[Path]) -> None:
+    bucket = os.getenv("RLVNT_BACKUP_BUCKET", "").strip()
+    if not bucket:
+        print("RLVNT_BACKUP_BUCKET not set; skipping S3 upload.")
+        return
+    import boto3
+    s3 = boto3.client("s3", region_name=os.getenv("AWS_REGION", "eu-central-1"))
+    prefix = os.getenv("RLVNT_BACKUP_PREFIX", "backups").strip("/")
+    for f in files:
+        if f.exists():
+            key = f"{prefix}/{f.name}"
+            s3.upload_file(str(f), bucket, key)
+            print(f"Uploaded s3://{bucket}/{key}")
 
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "backup"
@@ -52,9 +66,21 @@ def main(argv: list[str]) -> int:
         if bad:
             print("Refusing to back up a broken catalog:", *bad, sep="\n  ")
             return 1
-        dest = BACKUPS / f"products-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        dest = BACKUPS / f"products-{stamp}.json"
         shutil.copy2(LIVE, dest)
         print(f"Backed up {len(json.loads(dest.read_text()))} products to {dest.relative_to(ROOT)}")
+
+        to_upload = [dest]
+        kv_file = Path(os.getenv("RLVNT_KV_PATH", "").strip()) if os.getenv("RLVNT_KV_PATH", "").strip() else None
+        if kv_file and kv_file.exists():
+            kv_dest = BACKUPS / f"kv-{stamp}.json"
+            shutil.copy2(kv_file, kv_dest)
+            print(f"Backed up KV store to {kv_dest.relative_to(ROOT)}")
+            to_upload.append(kv_dest)
+
+        if "--s3" in argv:
+            upload_to_s3(to_upload)
     elif cmd == "verify":
         bad = verify(arg or LIVE)
         print("OK" if not bad else "PROBLEMS:\n  " + "\n  ".join(bad))
