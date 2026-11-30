@@ -1,0 +1,15 @@
+.git
+.github
+.env
+.env*
+__pycache__/
+*.pyc
+.pytest_cache/
+.vercel
+docs/
+backups/
+backend/tests/
+scripts/
+scripts_eval_chat.py
+*.md
+LICENSE

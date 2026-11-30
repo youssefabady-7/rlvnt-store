@@ -1,0 +1,11 @@
+services:
+  rlvnt:
+    build: .
+    image: rlvnt-store:latest
+    container_name: rlvnt-store
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${HOST_PORT:-80}:8000"
+    mem_limit: 512m
