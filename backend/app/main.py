@@ -1,4 +1,4 @@
-import json, logging, time
+import json, logging, time, os
 from collections import defaultdict, deque
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,6 +9,23 @@ from .config import ALLOWED_ORIGINS, RESEND_API_KEY, SIZES
 
 log = logging.getLogger("rlvnt")
 app = FastAPI(title="RLVNT API")
+
+
+@app.middleware("http")
+async def access_log(request: Request, call_next):
+    t0 = time.perf_counter()
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "-")).split(",")[0].strip()
+    try:
+        response = await call_next(request)
+    except Exception:
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        log.exception("HTTP_500 method=%s path=%s ip=%s ms=%s", request.method, request.url.path, ip, ms)
+        raise
+    ms = round((time.perf_counter() - t0) * 1000, 1)
+    if request.url.path not in ("/health", "/api/health"):
+        log.info("HTTP method=%s path=%s status=%s ip=%s ms=%s", request.method, request.url.path, response.status_code, ip, ms)
+    return response
+
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
                    allow_methods=["*"], allow_headers=["*"])
 app.include_router(adminmod.router, prefix="/api/admin")
@@ -44,7 +61,7 @@ class ChatIn(BaseModel):
 @app.get("/health")
 def health():
     n = len(catalog.load_products())
-    checks = {"products": n > 0, "order_email_key_set": bool(RESEND_API_KEY), "order_store_configured": orders.kv_config() is not None, "assistant": bool(agent.providers()), "assistant_providers": [p["name"] for p in agent.providers()]}
+    checks = {"products": n > 0, "order_email_key_set": bool(RESEND_API_KEY), "order_store_configured": orders.kv.available(), "assistant": bool(agent.providers()), "assistant_providers": [p["name"] for p in agent.providers()]}
     return {"ok": checks["products"], "status": "ok" if all(checks.values()) else "degraded", "products": n, "checks": checks}
 
 
@@ -97,6 +114,7 @@ async def place_order(body: orders.OrderIn, request: Request):
     if not sent and stored:
         # Order is safe in KV; the owner reads it there. Customer gets a normal confirmation.
         log.error("ORDER_STORED_EMAIL_FAILED %s", json.dumps({"order": num, "total": pr["total"]}))
+        log.info("ORDER_CONFIRMED order=%s total=%s email_sent=%s", num, pr["total"], sent)
         q.append(now)
         return {"ok": True, "confirmed": True, "order_number": num, "total": pr["total"], "shipping": pr["shipping"]}
     if not sent:
@@ -109,4 +127,5 @@ async def place_order(body: orders.OrderIn, request: Request):
         return {"ok": True, "confirmed": False, "order_number": num, "total": pr["total"], "shipping": pr["shipping"],
                 "fallback": True, "whatsapp_url": orders.whatsapp_link(text)}
     q.append(now)
+    log.info("ORDER_CONFIRMED order=%s total=%s email_sent=%s", num, pr["total"], sent)
     return {"ok": True, "confirmed": True, "order_number": num, "total": pr["total"], "shipping": pr["shipping"]}

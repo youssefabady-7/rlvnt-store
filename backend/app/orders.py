@@ -104,18 +104,24 @@ async def deliver(subject: str, text: str, body_html: str, transport=None, retri
 ORDER_TTL_SECONDS = 90 * 24 * 3600
 
 
+from . import kv  # noqa: E402
 from .kv import kv_config  # noqa: E402
 
 
 async def persist(num: str, text: str, pr: dict, transport=None) -> bool:
-    """Write the order to Vercel KV (Upstash Redis, private, token-only) BEFORE emailing.
-    Returns False when KV is not configured or the write failed. Records expire after 90 days."""
-    cfg = kv_config()
-    if not cfg:
+    """Write the order to KV (Upstash Redis or local persistent KV) BEFORE emailing."""
+    if not kv.available():
         return False
     import json as _json
-    url, tok = cfg
     record = _json.dumps({"order": num, "total": pr["total"], "text": text, "ts": int(time.time())}, ensure_ascii=False)
+    cfg = kv_config()
+    if not cfg:
+        try:
+            kv.cmd("SET", f"order:{num}", record, "EX", ORDER_TTL_SECONDS)
+            return True
+        except Exception:
+            return False
+    url, tok = cfg
     try:
         async with httpx.AsyncClient(timeout=8, transport=transport) as c:
             r = await c.post(url, headers={"Authorization": f"Bearer {tok}"},

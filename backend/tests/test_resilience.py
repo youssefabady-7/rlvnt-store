@@ -64,15 +64,19 @@ def _kv(monkeypatch, status=200, body=None):
     return seen
 
 
-def test_order_stored_in_kv_before_email_and_confirmed_when_email_fails(monkeypatch):
+def test_order_stored_in_kv_before_email_and_confirmed_when_email_fails(monkeypatch, caplog):
     seen = _kv(monkeypatch)
     async def boom(*a, **k):
         raise RuntimeError("down")
     monkeypatch.setattr(orders, "send_email", boom)
-    d = TestClient(main.app).post("/api/order", json=ORDER, headers={"x-forwarded-for": "6.6.6.6"}).json()
+    with caplog.at_level("INFO"):
+        d = TestClient(main.app).post("/api/order", json=ORDER, headers={"x-forwarded-for": "6.6.6.6"}).json()
     assert d["confirmed"] is True and "fallback" not in d
     cmd = seen[0]
     assert cmd[0] == "SET" and cmd[1] == "order:" + d["order_number"] and "EX" in cmd
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "ORDER_CONFIRMED" in text
+    assert "city=" not in text and ORDER["city"] not in text
 
 
 def test_kv_failure_and_email_failure_is_not_confirmed(monkeypatch):
